@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tischkicker Turnier (Best-of-3 Sätze)</title>
+    <!-- Tailwind CSS laden -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Angepasste Farbschemata für besseres Aussehen */
+        :root {
+            --primary-color: #059669; /* Grün */
+            --secondary-color: #f59e0b; /* Gelb */
+            --bg-dark: #1f2937; /* Dunkelgrau */
+            --bg-light: #f9fafb; /* Hellgrau */
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-light);
+        }
+
+        /* Spezielle CSS für die Turnierbaum-Linien */
+        .match-box {
+            position: relative;
+            z-index: 10;
+        }
+
+        /* Vertikale Linien für Halbfinale (SF) */
+        .sf-connector {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            height: 100%;
+            width: 3rem;
+            margin-right: -1rem;
+        }
+
+        .sf-connector::before {
+            content: '';
+            position: absolute;
+            left: 50%;
+            top: 0;
+            bottom: 0;
+            width: 2px;
+            background-color: var(--primary-color);
+            transform: translateX(-50%);
+        }
+
+        /* Obere und untere horizontale Linien, die in die vertikale Linie münden */
+        .sf-connector .line-top, .sf-connector .line-bottom {
+            width: 50%;
+            height: 2px;
+            background-color: var(--primary-color);
+            position: absolute;
+            left: 50%;
+        }
+
+        .sf-connector .line-top { top: 0; }
+        .sf-connector .line-bottom { bottom: 0; }
+
+        /* Finale-Linie */
+        .final-connector {
+            width: 2rem;
+            height: 2px;
+            background-color: var(--primary-color);
+            margin: 0 -1rem;
+        }
+
+        /* Hervorhebung des Match-Gewinners */
+        .match-winner {
+            @apply ring-4 ring-yellow-500 shadow-lg font-bold;
+        }
+
+    </style>
+    <script>
+        const PLAYERS = ["Michelle", "Julian", "Florian", "Felix"];
+        const STORAGE_KEY = 'kickerTournamentSetsState';
+
+        // Initialisierung des Set-Objekts
+        const createSetScores = () => Array(3).fill(null).map(() => ({ s1: null, s2: null, winner: null }));
+
+        // Gruppenspiele Struktur
+        let ROUND_ROBIN_MATCHES = [
+            { id: 1, p1: "Michelle", p2: "Julian", setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null },
+            { id: 2, p1: "Michelle", p2: "Florian", setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null },
+            { id: 3, p1: "Michelle", p2: "Felix", setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null },
+            { id: 4, p1: "Julian", p2: "Florian", setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null },
+            { id: 5, p1: "Julian", p2: "Felix", setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null },
+            { id: 6, p1: "Florian", p2: "Felix", setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null },
+        ];
+
+        // K.O. Matches Struktur
+        let bracketMatches = {
+            sf1: { p1: '1. Platz', p2: '3. Platz', setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null, elementId: 'sf1' },
+            sf2: { p1: '2. Platz', p2: '4. Platz', setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null, elementId: 'sf2' },
+            final: { p1: 'Gewinner SF1', p2: 'Gewinner SF2', setScores: createSetScores(), p1SetWins: 0, p2SetWins: 0, matchWinner: null, elementId: 'final' },
+        };
+
+        let currentRanking = [];
+
+        // --- Persistence (localStorage) ---
+
+        function saveState() {
+            const state = {
+                roundRobin: ROUND_ROBIN_MATCHES,
+                bracket: bracketMatches
+            };
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        }
+
+        function loadState() {
+            const storedState = localStorage.getItem(STORAGE_KEY);
+            if (storedState) {
+                const state = JSON.parse(storedState);
+                // Deep merge/replace state
+                ROUND_ROBIN_MATCHES = state.roundRobin || ROUND_ROBIN_MATCHES;
+                bracketMatches = state.bracket || bracketMatches;
+            }
+        }
+
+        // --- Core Logic Functions ---
+
+        /**
+         * Behandelt die Eingabe eines Torstands für einen bestimmten Satz.
+         */
+        function handleSetScoreChange(matchIndexOrKey, setIndex, playerNum, value, stage) {
+            const score = parseInt(value);
+            setIndex = parseInt(setIndex);
+
+            if (isNaN(score) || score < 0) {
+                // Clear value if invalid
+                event.target.value = '';
+                updateMatchState(matchIndexOrKey, setIndex, playerNum, null, stage);
+                return;
+            }
+
+            // Enforce set limit (max 5)
+            if (score > 5) {
+                event.target.value = 5; // Korrigiere Wert auf 5
+                alertMessage('Ein Satz wird nur bis 5 Tore gespielt. Der Wert wurde auf 5 korrigiert.');
+                updateMatchState(matchIndexOrKey, setIndex, playerNum, 5, stage);
+                return;
+            }
+
+            updateMatchState(matchIndexOrKey, setIndex, playerNum, score, stage);
+        }
+
+        /**
+         * Aktualisiert den internen Zustand eines Matches (Set-Ergebnis, Set-Sieger, Match-Sieger).
+         */
+        function updateMatchState(matchIndexOrKey, setIndex, playerNum, score, stage) {
+            const isBracket = stage === 'bracket';
+            // Match-Objekt finden
+            const match = isBracket ? bracketMatches[matchIndexOrKey] : ROUND_ROBIN_MATCHES[parseInt(matchIndexOrKey)];
+
+            // Sicherstellen, dass die Spieler zugeordnet sind, bevor Scores verarbeitet werden
+            if (isBracket && !match.p1.includes('Platz') && !match.p1.includes('Gewinner') && !match.p2.includes('Platz') && !match.p2.includes('Gewinner')) {
+                // Spieler sind im KO-Match zugeordnet, wir können fortfahren
+            } else if (isBracket) {
+                 // Wenn KO-Runde noch nicht startklar ist, Scores ignorieren
+                 if (match.elementId !== 'final' && !document.getElementById('ranking-status').classList.contains('text-green-600')) return;
+                 // Oder wenn es das Finale ist und die Halbfinal-Gewinner noch nicht feststehen
+                 if (match.elementId === 'final' && (!bracketMatches.sf1.matchWinner || !bracketMatches.sf2.matchWinner)) return;
+            }
+
+
+            const set = match.setScores[setIndex];
+
+            // 1. Update the set score
+            if (playerNum === 1) {
+                set.s1 = score;
+            } else {
+                set.s2 = score;
+            }
+
+            // 2. Check for set winner (5 wins)
+            set.winner = null; // Reset winner calculation
+            if (set.s1 !== null && set.s2 !== null) {
+                if (set.s1 === 5 && set.s2 <= 4) {
+                    set.winner = match.p1;
+                } else if (set.s2 === 5 && set.s1 <= 4) {
+                    set.winner = match.p2;
+                }
+                // Bei 5-5 oder > 5-5 ist es kein gültiges Endergebnis für den Satz-Sieg
+            }
+
+            // 3. Recalculate match set wins
+            match.p1SetWins = match.setScores.filter(s => s.winner === match.p1).length;
+            match.p2SetWins = match.setScores.filter(s => s.winner === match.p2).length;
+
+            // 4. Determine match winner (best of 3: first to 2 set wins)
+            if (match.p1SetWins === 2) {
+                match.matchWinner = match.p1;
+            } else if (match.p2SetWins === 2) {
+                match.matchWinner = match.p2;
+            } else {
+                match.matchWinner = null;
+            }
+
+            // 5. Update persistence, UI and ranking/bracket
+            saveState();
+
+            if (!isBracket) {
+                renderRoundRobinMatches(); // Re-render to update set wins display and disable inputs
+                calculateRanking();
+            } else {
+                updateBracketUI();
+                if (match.matchWinner && matchIndexOrKey !== 'final') {
+                    advanceBracketWinner(matchIndexOrKey, match.matchWinner);
+                }
+            }
+        }
+
+        /**
+         * Berechnet die Statistiken (Punkte, Tordifferenz) für alle Spieler der Gruppenphase.
+         */
+        function calculateRanking() {
+            const stats = {};
+            PLAYERS.forEach(p => {
+                stats[p] = {
+                    name: p,
+                    points: 0,
+                    goalsFor: 0,
+                    goalsAgainst: 0,
+                    goalDiff: 0,
+                    wins: 0,
+                    losses: 0,
+                };
+            });
+
+            let allMatchesCompleted = true;
+
+            ROUND_ROBIN_MATCHES.forEach(match => {
+                if (!match.matchWinner) {
+                    allMatchesCompleted = false;
+                }
+
+                const p1 = match.p1;
+                const p2 = match.p2;
+                let totalGoals1 = 0;
+                let totalGoals2 = 0;
+
+                match.setScores.forEach(set => {
+                    if (set.s1 !== null) totalGoals1 += set.s1;
+                    if (set.s2 !== null) totalGoals2 += set.s2;
+                });
+
+                // Goals (für Tordifferenz)
+                stats[p1].goalsFor += totalGoals1;
+                stats[p1].goalsAgainst += totalGoals2;
+                stats[p2].goalsFor += totalGoals2;
+                stats[p2].goalsAgainst += totalGoals1;
+
+                // Points & Wins/Losses (nur für abgeschlossene Matches)
+                if (match.matchWinner) {
+                    if (match.matchWinner === p1) { // P1 Wins Match
+                        stats[p1].points += 3;
+                        stats[p1].wins += 1;
+                        stats[p2].losses += 1;
+                    } else if (match.matchWinner === p2) { // P2 Wins Match
+                        stats[p2].points += 3;
+                        stats[p2].wins += 1;
+                        stats[p1].losses += 1;
+                    }
+                    // Kein Unentschieden möglich im Best-of-3, daher keine Punkte für Draw.
+                }
+            });
+
+            // Calculate Goal Difference
+            PLAYERS.forEach(p => {
+                stats[p].goalDiff = stats[p].goalsFor - stats[p].goalsAgainst;
+            });
+
+            // Convert to array and sort
+            currentRanking = Object.values(stats).sort((a, b) => {
+                // 1. Primary sort: Goal Difference (Tordifferenz) - DESC (wie gewünscht)
+                if (b.goalDiff !== a.goalDiff) {
+                    return b.goalDiff - a.goalDiff;
+                }
+                // 2. Secondary sort: Points (Match-Siege) - DESC
+                if (b.points !== a.points) {
+                    return b.points - a.points;
+                }
+                // 3. Tertiary sort: Goals For (Tore für) - DESC
+                return b.goalsFor - a.goalsFor;
+            }).map((p, index) => ({...p, rank: index + 1}));
+
+            updateRankingTable();
+
+            if (allMatchesCompleted) {
+                calculateBracketPairings();
+            } else {
+                // Disable bracket if not all scores are entered
+                document.getElementById('bracket-container').classList.add('opacity-50', 'pointer-events-none');
+                document.getElementById('ranking-status').textContent = 'Alle 6 Gruppenspiele müssen mit 2 Set-Siegen abgeschlossen sein, um die K.o.-Runde freizuschalten.';
+                document.getElementById('ranking-status').classList.replace('text-green-600', 'text-red-600');
+            }
+        }
+
+        /**
+         * Füllt die Halbfinal-Paarungen basierend auf dem berechneten Ranking.
+         * (1. vs 3. Platz) und (2. vs 4. Platz)
+         */
+        function calculateBracketPairings() {
+            if (currentRanking.length !== 4) return;
+
+            const rankedPlayers = currentRanking.reduce((acc, p) => {
+                acc[p.rank] = p.name;
+                return acc;
+            }, {});
+
+            // Setze Spieler nur, wenn sie noch die Platzhalter sind
+            if (bracketMatches.sf1.p1.includes('Platz')) {
+                bracketMatches.sf1.p1 = rankedPlayers[1];
+                bracketMatches.sf1.p2 = rankedPlayers[3];
+                // Setze die Scores zurück, wenn die Spieler neu zugeordnet werden
+                bracketMatches.sf1.setScores = createSetScores();
+                bracketMatches.sf1.p1SetWins = 0;
+                bracketMatches.sf1.p2SetWins = 0;
+                bracketMatches.sf1.matchWinner = null;
+            }
+
+            if (bracketMatches.sf2.p1.includes('Platz')) {
+                bracketMatches.sf2.p1 = rankedPlayers[2];
+                bracketMatches.sf2.p2 = rankedPlayers[4];
+                // Setze die Scores zurück, wenn die Spieler neu zugeordnet werden
+                bracketMatches.sf2.setScores = createSetScores();
+                bracketMatches.sf2.p1SetWins = 0;
+                bracketMatches.sf2.p2SetWins = 0;
+                bracketMatches.sf2.matchWinner = null;
+            }
+
+            document.getElementById('bracket-container').classList.remove('opacity-50', 'pointer-events-none');
+            document.getElementById('ranking-status').textContent = 'Ranking und Paarungen der K.o.-Runde sind bereit (1. vs 3., 2. vs 4.)!';
+            document.getElementById('ranking-status').classList.replace('text-red-600', 'text-green-600');
+
+            updateBracketUI();
+            saveState();
+        }
+
+        /**
+         * Schiebt den Gewinner eines Halbfinales ins Finale.
+         */
+        function advanceBracketWinner(matchKey, winnerName) {
+            let finalMatchUpdated = false;
+
+            if (matchKey === 'sf1' && winnerName) {
+                bracketMatches.final.p1 = winnerName;
+                finalMatchUpdated = true;
+            } else if (matchKey === 'sf2' && winnerName) {
+                bracketMatches.final.p2 = winnerName;
+                finalMatchUpdated = true;
+            }
+
+            // Wenn beide Halbfinals beendet sind, setze das Finale zurück
+            if (bracketMatches.sf1.matchWinner && bracketMatches.sf2.matchWinner && finalMatchUpdated) {
+                bracketMatches.final.setScores = createSetScores();
+                bracketMatches.final.p1SetWins = 0;
+                bracketMatches.final.p2SetWins = 0;
+                bracketMatches.final.matchWinner = null;
+            }
+            updateBracketUI();
+            saveState();
+        }
+
+
+        // --- UI Update Functions ---
+
+        /**
+         * Zeichnet die Gruppenspiel-Eingabefelder neu.
+         */
+        function renderRoundRobinMatches() {
+            const container = document.getElementById('round-robin-matches');
+            container.innerHTML = ROUND_ROBIN_MATCHES.map((match, index) => {
+
+                // Erzeuge die Set-Eingabefelder
+                const setInputs = match.setScores.map((set, setIndex) => {
+                    // Deaktivieren, wenn Match bereits entschieden ist (2 Set-Siege) ODER wenn der vorherige Satz nicht beendet ist
+                    const previousSetComplete = setIndex === 0 || (match.setScores[setIndex - 1].winner !== null);
+                    const matchIsDecided = match.matchWinner !== null && setIndex >= (match.p1SetWins + match.p2SetWins);
+
+                    const isDisabled = !previousSetComplete || matchIsDecided;
+                    const setWinnerClass = set.winner ? (set.winner === match.p1 ? 'bg-green-100' : 'bg-green-100') : 'bg-white';
+
+                    return `
+                        <div class="flex items-center space-x-0.5 ${setWinnerClass} p-0.5 rounded">
+                            <input type="number" min="0" max="5" data-match-id="${index}" data-set-index="${setIndex}" data-player="1"
+                                   value="${set.s1 === null ? '' : set.s1}"
+                                   onchange="handleSetScoreChange(this.dataset.matchId, this.dataset.setIndex, 1, this.value, 'group')"
+                                   class="w-8 p-0.5 text-center border rounded-md text-sm ${isDisabled ? 'bg-gray-200 cursor-not-allowed' : 'focus:ring-green-500'}" ${isDisabled ? 'disabled' : ''}>
+                            <span class="text-xs text-gray-400">-</span>
+                            <input type="number" min="0" max="5" data-match-id="${index}" data-set-index="${setIndex}" data-player="2"
+                                   value="${set.s2 === null ? '' : set.s2}"
+                                   onchange="handleSetScoreChange(this.dataset.matchId, this.dataset.setIndex, 2, this.value, 'group')"
+                                   class="w-8 p-0.5 text-center border rounded-md text-sm ${isDisabled ? 'bg-gray-200 cursor-not-allowed' : 'focus:ring-green-500'}" ${isDisabled ? 'disabled' : ''}>
+                        </div>
+                    `;
+                }).join('');
+
+                const finalScore = match.matchWinner ? `(${match.p1SetWins}:${match.p2SetWins})` : '(0:0)';
+                const matchWinnerClass = match.matchWinner ? 'bg-green-50 ring-2 ring-green-300' : 'bg-white';
+
+                return `
+                    <div class="flex items-center justify-between p-3 rounded-lg shadow-md hover:shadow-lg transition duration-200 ${matchWinnerClass}">
+                        <span class="font-medium text-gray-700 w-1/5 text-right">${match.p1}</span>
+                        <span class="mx-2 text-xs font-bold text-gray-500">vs</span>
+                        <span class="font-medium text-gray-700 w-1/5 text-left">${match.p2}</span>
+                        <div class="flex ml-4 space-x-2 w-3/5 justify-end items-center">
+                            ${setInputs}
+                            <span class="text-xs font-bold ml-2 ${match.matchWinner ? 'text-green-600' : 'text-gray-400'}">
+                                ${finalScore}
+                            </span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            // Initiales Ranking berechnen
+            calculateRanking();
+        }
+
+        /**
+         * Aktualisiert die Ranglisten-Tabelle.
+         */
+        function updateRankingTable() {
+            const tbody = document.getElementById('ranking-body');
+            tbody.innerHTML = currentRanking.map(p => {
+                const totalMatches = ROUND_ROBIN_MATCHES.filter(m => m.p1 === p.name || m.p2 === p.name).length;
+                const playedMatches = ROUND_ROBIN_MATCHES.filter(m => (m.p1 === p.name || m.p2 === p.name) && m.matchWinner).length;
+                
+                return `
+                    <tr class="hover:bg-green-50 ${p.rank % 2 === 0 ? 'bg-gray-50' : 'bg-white'}">
+                        <td class="px-4 py-2 text-center font-extrabold text-green-600 text-lg">${p.rank}.</td>
+                        <td class="px-4 py-2 font-semibold text-gray-800">${p.name}</td>
+                        <td class="px-4 py-2 text-center">${p.wins}/${p.losses} (${playedMatches}/${totalMatches})</td>
+                        <td class="px-4 py-2 text-center">${p.goalsFor}</td>
+                        <td class="px-4 py-2 text-center">${p.goalsAgainst}</td>
+                        <td class="px-4 py-2 text-center font-bold ${p.goalDiff >= 0 ? 'text-green-600' : 'text-red-600'}">${p.goalDiff}</td>
+                        <td class="px-4 py-2 text-center">${p.points}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        /**
+         * Aktualisiert die Halbfinal- und Final-Felder im Bracket.
+         */
+        function updateBracketUI() {
+            const isBracketReady = document.getElementById('ranking-status').classList.contains('text-green-600');
+
+            // Helper function to render a single match box
+            const renderMatchBox = (match) => {
+                const isFinal = match.elementId === 'final';
+                const hasWinner = match.matchWinner !== null;
+                const sfWinnersReady = bracketMatches.sf1.matchWinner && bracketMatches.sf2.matchWinner;
+                
+                const winnerClass = hasWinner ? 'match-winner bg-yellow-100' : 'bg-white hover:shadow-md';
+                const player1Class = match.matchWinner === match.p1 ? 'font-extrabold text-green-700' : 'text-gray-600';
+                const player2Class = match.matchWinner === match.p2 ? 'font-extrabold text-green-700' : 'text-gray-600';
+                
+                // Erzeuge die Set-Eingabefelder für KO-Runden
+                const setInputs = match.setScores.map((set, setIndex) => {
+                    const previousSetComplete = setIndex === 0 || (match.setScores[setIndex - 1].winner !== null);
+                    const matchIsDecided = match.matchWinner !== null && setIndex >= (match.p1SetWins + match.p2SetWins);
+
+                    // Deaktivierung: KO-Runde noch nicht bereit ODER (Final noch nicht bereit) ODER (Match entschieden) ODER (Vorheriger Satz fehlt)
+                    const isDisabled = !isBracketReady || (!isFinal && !sfWinnersReady && match.elementId !== 'sf1' && match.elementId !== 'sf2') || matchIsDecided || !previousSetComplete;
+                    
+                    const setWinnerClass = set.winner ? (set.winner === match.p1 ? 'font-bold' : 'font-bold') : '';
+
+                    return `
+                        <div class="flex items-center text-sm space-x-0.5">
+                            <input type="number" min="0" max="5" value="${set.s1 === null ? '' : set.s1}"
+                                   data-match-key="${match.elementId}" data-set-index="${setIndex}" data-player="1"
+                                   onchange="handleSetScoreChange(this.dataset.matchKey, this.dataset.setIndex, 1, this.value, 'bracket')"
+                                   class="w-8 p-0.5 text-center border rounded-md text-sm ${isDisabled ? 'bg-gray-200 cursor-not-allowed' : 'focus:ring-green-500'} ${set.winner === match.p1 ? 'text-green-700' : ''}" ${isDisabled ? 'disabled' : ''}>
+                            <span class="text-xs text-gray-400">-</span>
+                            <input type="number" min="0" max="5" value="${set.s2 === null ? '' : set.s2}"
+                                   data-match-key="${match.elementId}" data-set-index="${setIndex}" data-player="2"
+                                   onchange="handleSetScoreChange(this.dataset.matchKey, this.dataset.setIndex, 2, this.value, 'bracket')"
+                                   class="w-8 p-0.5 text-center border rounded-md text-sm ${isDisabled ? 'bg-gray-200 cursor-not-allowed' : 'focus:ring-green-500'} ${set.winner === match.p2 ? 'text-green-700' : ''}" ${isDisabled ? 'disabled' : ''}>
+                        </div>
+                    `;
+                }).join('');
+
+                return `
+                    <div id="${match.elementId}-box" class="match-box w-full max-w-sm p-3 my-2 border border-green-300 rounded-lg shadow-lg transition duration-300 ${winnerClass}">
+                        <div class="text-xs font-semibold mb-2 text-green-500">${isFinal ? 'FINALE' : 'HALBFINALE'}</div>
+                        <div class="flex justify-between items-center text-sm ${player1Class}">
+                            <span class="truncate">${match.p1}</span>
+                            <div class="flex space-x-1">${setInputs.slice(0, 3)}</div>
+                        </div>
+                        <div class="flex justify-between items-center text-sm mt-1 ${player2Class}">
+                            <span class="truncate">${match.p2}</span>
+                            <span class="text-xs font-bold text-gray-500 ml-2">(${match.p1SetWins}:${match.p2SetWins})</span>
+                        </div>
+                        ${hasWinner ? `<div class="text-center mt-3 text-sm font-black text-yellow-600 border-t pt-2 border-yellow-300">🏆 TURNIER-GEWINNER: ${match.matchWinner} 🏆</div>` : ''}
+                    </div>
+                `;
+            };
+
+            // Halbfinale (SF)
+            document.getElementById('sf1-cell').innerHTML = renderMatchBox(bracketMatches.sf1);
+            document.getElementById('sf2-cell').innerHTML = renderMatchBox(bracketMatches.sf2);
+
+            // Finale (wird automatisch mit Spielern bestückt)
+            document.getElementById('final-cell').innerHTML = renderMatchBox(bracketMatches.final);
+        }
+
+        /**
+         * Zeigt eine einfache Meldung an (ersetzt alert).
+         */
+        function alertMessage(message) {
+            const alertBox = document.getElementById('custom-alert');
+            alertBox.textContent = message;
+            alertBox.classList.remove('hidden', 'bg-green-500', 'bg-blue-500');
+            alertBox.classList.add('bg-red-500');
+            setTimeout(() => {
+                alertBox.classList.add('hidden');
+            }, 5000);
+        }
+
+        // Initialisierung
+        window.onload = function() {
+            loadState(); // Lade gespeicherten Zustand
+            
+            // Initial Alert Box Setup
+            const alertBox = document.createElement('div');
+            alertBox.id = 'custom-alert';
+            alertBox.className = 'fixed top-5 right-5 p-4 rounded-lg text-white font-semibold shadow-xl hidden z-50';
+            document.body.appendChild(alertBox);
+
+            renderRoundRobinMatches();
+            updateBracketUI(); 
+        };
+    </script>
+</head>
+<body class="p-4 md:p-8 min-h-screen">
+
+    <header class="text-center mb-8">
+        <h1 class="text-4xl font-extrabold text-gray-800">🏆 Tischkicker Turnier Verwaltung 🏆</h1>
+        <p class="text-xl text-gray-600 mt-2">Best-of-Three Sätze (bis 5 Tore pro Satz)</p>
+    </header>
+
+    <!-- Phase 1: Gruppenphase (Jeder gegen Jeden) -->
+    <section class="mb-12 p-6 bg-white rounded-xl shadow-2xl">
+        <h2 class="text-2xl font-bold mb-4 text-green-700 border-b pb-2">Phase 1: Gruppenspiele (Best-of-3)</h2>
+        <p class="text-sm text-gray-500 mb-4">Ein Match ist gewonnen, wenn ein Spieler **2 Sätze** gewinnt. Ein Satz endet bei **5 Toren** (z.B. 5-3).</p>
+        <div id="round-robin-matches" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <!-- Match-Eingaben werden hier per JavaScript gerendert -->
+        </div>
+    </section>
+
+    <!-- Ranking Tabelle -->
+    <section class="mb-12 p-6 bg-white rounded-xl shadow-2xl">
+        <h2 class="text-2xl font-bold mb-4 text-green-700 border-b pb-2">Aktuelle Rangliste</h2>
+        <p id="ranking-status" class="mb-4 font-medium text-red-600">...</p>
+        <div class="overflow-x-auto rounded-lg border border-gray-200">
+            <table class="min-w-full divide-y divide-gray-200">
+                <thead class="bg-green-600 text-white">
+                    <tr>
+                        <th class="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider">Platz</th>
+                        <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider">Spieler</th>
+                        <th class="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider">Siege/Niederlagen (Matches)</th>
+                        <th class="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider">Tore+ (Gesamt)</th>
+                        <th class="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider">Tore- (Gesamt)</th>
+                        <th class="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider">Tordifferenz</th>
+                        <th class="px-4 py-3 text-center text-xs font-semibold uppercase tracking-wider">Match-Punkte</th>
+                    </tr>
+                </thead>
+                <tbody id="ranking-body" class="bg-white divide-y divide-gray-200">
+                    <!-- Ranking wird hier per JavaScript eingefügt -->
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <!-- Phase 2 & 3: Turnierbaum (K.o.-Runde) -->
+    <section class="mb-12 p-6 bg-gray-50 rounded-xl shadow-2xl">
+        <h2 class="text-2xl font-bold mb-6 text-green-700 border-b pb-2">Phase 2/3: Turnierbaum (K.o.-Runde)</h2>
+        
+        <div id="bracket-container" class="flex flex-col md:flex-row justify-center items-center py-8 transition duration-500">
+            
+            <!-- Spalte 1: Halbfinale (SF) -->
+            <div class="flex flex-col justify-around h-full min-h-[300px] md:min-h-0 md:h-[450px] w-full md:w-auto p-4 space-y-8">
+                <div id="sf1-cell" class="bracket-row"></div>
+                <div id="sf2-cell" class="bracket-row"></div>
+            </div>
+
+            <!-- Spalte 2: Halbfinal-Verbinder -->
+            <div class="hidden md:flex flex-col justify-center h-[450px]">
+                <div class="sf-connector">
+                    <div class="line-top"></div>
+                    <div class="line-bottom"></div>
+                </div>
+            </div>
+
+            <!-- Spalte 3: Finale -->
+            <div class="flex flex-col justify-center h-[450px] w-full md:w-auto p-4">
+                <div class="final-connector hidden md:block"></div>
+                <div id="final-cell" class="bracket-row"></div>
+            </div>
+
+            <!-- Spalte 4: Gewinner (Nur auf großen Bildschirmen visuell) -->
+            <div class="hidden md:flex flex-col justify-center h-[450px]">
+                <div class="w-12 h-2 bg-green-600 rounded-r-lg"></div>
+            </div>
+
+        </div>
+    </section>
+
+</body>
+</html>
